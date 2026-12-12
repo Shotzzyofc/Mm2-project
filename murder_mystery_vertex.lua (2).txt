@@ -1,0 +1,476 @@
+-- Murder Mystery - Vertex Style UI (Luau para Delta)
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UIS = game:GetService("UserInputService")
+local WS = workspace
+local LP = Players.LocalPlayer
+
+local Cfg = {
+    Key = Enum.KeyCode.RightShift,
+    Knife = { "Knife" },
+    Gun = { "Gun", "Revolver" },
+    Coins = { "CoinContainer", "Coins", "CoinServer" },
+    GunDrop = "GunDrop",
+    EspRoles = false,
+    EspGun = false,
+    SpeedOn = false,
+    Speed = 24,
+    JumpOn = false,
+    Jump = 65,
+    NoClip = false,
+    CoinsOn = false
+}
+
+local function uiParent()
+    if typeof(gethui) == "function" then local ok, h = pcall(gethui); if ok and h then return h end end
+    local ok, cg = pcall(function() return game:GetService("CoreGui") end)
+    return ok and cg or LP:WaitForChild("PlayerGui")
+end
+
+local function charOf(p) return p and p.Character end
+local function root(p) local c = charOf(p); return c and (c:FindFirstChild("HumanoidRootPart") or c:FindFirstChildWhichIsA("BasePart")) end
+local function hum(p) local c = charOf(p); return c and c:FindFirstChildOfClass("Humanoid") end
+
+local function findTool(box, list)
+    if not box then return nil end
+    for _, t in ipairs(box:GetChildren()) do
+        if t:IsA("Tool") then
+            for _, n in ipairs(list) do
+                if t.Name:lower():find(n:lower(), 1, true) then return t end
+            end
+        end
+    end
+end
+
+local function roleOf(p)
+    local c, b = charOf(p), p:FindFirstChild("Backpack")
+    if findTool(c, Cfg.Knife) or findTool(b, Cfg.Knife) then return "Murderer", Color3.fromRGB(235, 64, 52) end
+    if p:GetAttribute("Role") == "Murderer" or p:GetAttribute("Murderer") == true then return "Murderer", Color3.fromRGB(235, 64, 52) end
+    if p.Team and p.Team.Name:lower():find("murder", 1, true) then return "Murderer", Color3.fromRGB(235, 64, 52) end
+
+    if findTool(c, Cfg.Gun) or findTool(b, Cfg.Gun) then return "Sheriff", Color3.fromRGB(52, 134, 235) end
+    if p:GetAttribute("Role") == "Sheriff" or p:GetAttribute("Sheriff") == true then return "Sheriff", Color3.fromRGB(52, 134, 235) end
+    if p.Team and p.Team.Name:lower():find("sheriff", 1, true) then return "Sheriff", Color3.fromRGB(52, 134, 235) end
+
+    return "Innocent", Color3.fromRGB(67, 196, 114)
+end
+
+local function findMurder()
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= LP and roleOf(p) == "Murderer" then return p end
+    end
+end
+
+local function equippedGun()
+    local c = charOf(LP)
+    if not c then return nil end
+    for _, t in ipairs(c:GetChildren()) do
+        if t:IsA("Tool") then
+            for _, n in ipairs(Cfg.Gun) do
+                if t.Name:lower():find(n:lower(), 1, true) then return t end
+            end
+        end
+    end
+end
+
+local function shootMurder()
+    local gun = equippedGun()
+    if not gun then return false, "Sem arma na mao" end
+
+    local murder = findMurder()
+    local target = root(murder)
+    local aimPart = target and (target.Parent:FindFirstChild("Head") or target)
+    local cam = WS.CurrentCamera
+    if not aimPart or not cam then return false, "Sem alvo/cam" end
+
+    cam.CFrame = CFrame.lookAt(cam.CFrame.Position, aimPart.Position)
+    pcall(function() gun:Activate() end)
+
+    local fired = false
+    for _, rem in ipairs(gun:GetDescendants()) do
+        if rem:IsA("RemoteEvent") then
+            fired = true
+            pcall(function() rem:FireServer(aimPart.Position) end)
+            pcall(function() rem:FireServer(aimPart.CFrame, aimPart.Position) end)
+            pcall(function() rem:FireServer(aimPart) end)
+        elseif rem:IsA("RemoteFunction") then
+            fired = true
+            pcall(function() rem:InvokeServer(aimPart.Position) end)
+        end
+    end
+
+    if typeof(mouse1click) == "function" then
+        pcall(function() mouse1click() end)
+    end
+
+    if fired then
+        return true, "Disparo+Remote"
+    end
+    return true, "Disparo enviado"
+end
+
+local function findCoinsFolder()
+    for _, name in ipairs(Cfg.Coins) do
+        local f = WS:FindFirstChild(name, true)
+        if f then return f end
+    end
+end
+
+local function coinPartOf(item)
+    if not item or not item.Parent then return nil end
+    if item:IsA("BasePart") then return item end
+    return item:FindFirstChildWhichIsA("BasePart", true)
+end
+
+local function findNearestCoinPart(folder, originPos)
+    if not folder or not originPos then return nil end
+    local bestPart, bestDist = nil, math.huge
+    for _, coin in ipairs(folder:GetChildren()) do
+        local part = coinPartOf(coin)
+        if part and part.Parent then
+            local dist = (part.Position - originPos).Magnitude
+            if dist < bestDist then
+                bestDist = dist
+                bestPart = part
+            end
+        end
+    end
+    return bestPart
+end
+
+local function baseSpeed()
+    return Cfg.SpeedOn and Cfg.Speed or 16
+end
+
+local function setCoinFlightState(active)
+    local c = charOf(LP)
+    local h = hum(LP)
+    local mrp = root(LP)
+    if h then h.PlatformStand = active end
+    if mrp then
+        mrp.AssemblyLinearVelocity = Vector3.zero
+        mrp.AssemblyAngularVelocity = Vector3.zero
+    end
+    if c then
+        for _, part in ipairs(c:GetDescendants()) do
+            if part:IsA("BasePart") then
+                part.CanCollide = active and false or (part.Name == "HumanoidRootPart" and false or true)
+            end
+        end
+    end
+end
+
+local function flyToCoin(folder, part)
+    local h = hum(LP)
+    local mrp = root(LP)
+    if not folder or not part or not part.Parent or not h or not mrp or not mrp.Parent then return end
+
+    local flightSpeed = baseSpeed() * 2
+    local deadline = os.clock() + 4
+    while Cfg.CoinsOn and part.Parent and mrp.Parent and h.Parent and os.clock() < deadline do
+        local closerPart = findNearestCoinPart(folder, mrp.Position)
+        if closerPart and closerPart ~= part then
+            local curDist = (part.Position - mrp.Position).Magnitude
+            local closerDist = (closerPart.Position - mrp.Position).Magnitude
+            if closerDist + 2 < curDist then
+                part = closerPart
+                deadline = os.clock() + 4
+            end
+        end
+
+        local targetPos = part.Position + Vector3.new(0, 1.2, 0)
+        local delta = targetPos - mrp.Position
+        local dist = delta.Magnitude
+        if dist <= 2.2 then break end
+        local step = math.min(dist, flightSpeed * RunService.Heartbeat:Wait())
+        if step > 0 and dist > 0 then
+            mrp.CFrame = CFrame.new(mrp.Position + delta.Unit * step, Vector3.new(targetPos.X, mrp.Position.Y, targetPos.Z))
+            mrp.AssemblyLinearVelocity = Vector3.zero
+        end
+    end
+end
+
+local function corner(o, r) local c = Instance.new("UICorner"); c.CornerRadius = UDim.new(0, r); c.Parent = o end
+local function stroke(o, col, th)
+    local s = Instance.new("UIStroke")
+    s.Color = col
+    s.Thickness = th or 1
+    s.Parent = o
+    return s
+end
+
+local function make(cls, props, r)
+    local o = Instance.new(cls)
+    for k, v in pairs(props) do o[k] = v end
+    if r then corner(o, r) end
+    return o
+end
+
+local pGui = uiParent()
+if pGui:FindFirstChild("Vertex_MM_UI") then pGui.Vertex_MM_UI:Destroy() end
+
+local gui = make("ScreenGui", { Name = "Vertex_MM_UI", ResetOnSpawn = false, ZIndexBehavior = Enum.ZIndexBehavior.Sibling, Parent = pGui })
+
+-- Janela principal Vertex
+local win = make("Frame", { Size = UDim2.fromOffset(530, 320), Position = UDim2.new(0.5, -265, 0.5, -160), BackgroundColor3 = Color3.fromRGB(15, 15, 17), BorderSizePixel = 0, Parent = gui }, 10)
+stroke(win, Color3.fromRGB(35, 35, 40), 1)
+
+-- Barra Lateral (Sidebar)
+local sidebar = make("Frame", { Size = UDim2.fromOffset(155, 320), BackgroundColor3 = Color3.fromRGB(18, 18, 20), BorderSizePixel = 0, Parent = win })
+local sideCorner = make("UICorner", { CornerRadius = UDim.new(0, 10) }, nil)
+sideCorner.Parent = sidebar
+
+-- Cabeçalho da Sidebar (Vertex + Botões macOS)
+local macButtons = make("Frame", { Size = UDim2.fromOffset(50, 12), Position = UDim2.fromOffset(14, 14), BackgroundTransparency = 1, Parent = sidebar })
+make("Frame", { Size = UDim2.fromOffset(8, 8), Position = UDim2.fromOffset(0, 2), BackgroundColor3 = Color3.fromRGB(255, 95, 87), BorderSizePixel = 0, Parent = macButtons }, 4)
+make("Frame", { Size = UDim2.fromOffset(8, 8), Position = UDim2.fromOffset(14, 2), BackgroundColor3 = Color3.fromRGB(255, 189, 46), BorderSizePixel = 0, Parent = macButtons }, 4)
+make("Frame", { Size = UDim2.fromOffset(8, 8), Position = UDim2.fromOffset(28, 2), BackgroundColor3 = Color3.fromRGB(39, 201, 63), BorderSizePixel = 0, Parent = macButtons }, 4)
+
+local headerText = make("TextLabel", { Size = UDim2.fromOffset(110, 16), Position = UDim2.fromOffset(14, 32), BackgroundTransparency = 1, Text = "vertex", TextColor3 = Color3.fromRGB(240, 240, 245), TextSize = 14, Font = Enum.Font.GothamBold, TextXAlignment = Enum.TextXAlignment.Left, Parent = sidebar })
+make("TextLabel", { Size = UDim2.fromOffset(110, 12), Position = UDim2.fromOffset(14, 48), BackgroundTransparency = 1, Text = "discord.gg/vxt", TextColor3 = Color3.fromRGB(110, 115, 125), TextSize = 9, Font = Enum.Font.Gotham, TextXAlignment = Enum.TextXAlignment.Left, Parent = sidebar })
+
+local line = make("Frame", { Size = UDim2.new(1, -28, 0, 1), Position = UDim2.fromOffset(14, 68), BackgroundColor3 = Color3.fromRGB(30, 30, 34), BorderSizePixel = 0, Parent = sidebar })
+
+-- Botão Flutuante (Abrir UI)
+local reopen = make("TextButton", { Size = UDim2.fromOffset(88, 32), Position = UDim2.fromOffset(16, 120), BackgroundColor3 = Color3.fromRGB(18, 18, 20), Text = "Abrir UI", TextColor3 = Color3.fromRGB(230, 235, 245), TextSize = 12, Font = Enum.Font.GothamBold, Visible = false, Parent = gui }, 8)
+stroke(reopen, Color3.fromRGB(35, 35, 40), 1)
+
+reopen.MouseButton1Click:Connect(function() win.Visible = true; reopen.Visible = false end)
+UIS.InputBegan:Connect(function(i, gp) if not gp and i.KeyCode == Cfg.Key then win.Visible = not win.Visible; reopen.Visible = not win.Visible end end)
+
+do
+    local drag, startIn, startPos
+    win.InputBegan:Connect(function(i) if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then drag, startIn, startPos = true, i.Position, win.Position end end)
+    UIS.InputChanged:Connect(function(i) if drag and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then local d = i.Position - startIn; win.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y) end end)
+    UIS.InputEnded:Connect(function(i) if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then drag = false end end)
+end
+
+-- Container de Itens da Sidebar
+local tabContainer = make("Frame", { Size = UDim2.new(1, -16, 0, 180), Position = UDim2.fromOffset(8, 76), BackgroundTransparency = 1, Parent = sidebar })
+make("UIListLayout", { Padding = UDim.new(0, 4), Parent = tabContainer })
+
+-- Rodapé de Perfil (Sidebar)
+local footer = make("Frame", { Size = UDim2.new(1, -16, 0, 38), Position = UDim2.new(0, 8, 1, -44), BackgroundTransparency = 1, Parent = sidebar })
+make("ImageLabel", { Size = UDim2.fromOffset(26, 26), Position = UDim2.fromOffset(6, 6), Image = "rbxassetid://16616428616", BackgroundColor3 = Color3.fromRGB(30, 30, 34), Parent = footer }, 13)
+make("TextLabel", { Size = UDim2.fromOffset(90, 14), Position = UDim2.fromOffset(38, 5), BackgroundTransparency = 1, Text = LP.DisplayName or LP.Name, TextColor3 = Color3.fromRGB(230, 235, 240), TextSize = 11, Font = Enum.Font.GothamBold, TextXAlignment = Enum.TextXAlignment.Left, Parent = footer })
+make("TextLabel", { Size = UDim2.fromOffset(90, 11), Position = UDim2.fromOffset(38, 18), BackgroundTransparency = 1, Text = "@" .. LP.Name, TextColor3 = Color3.fromRGB(110, 115, 125), TextSize = 8, Font = Enum.Font.Gotham, TextXAlignment = Enum.TextXAlignment.Left, Parent = footer })
+
+-- Área de Conteúdo
+local contentArea = make("Frame", { Size = UDim2.new(1, -155, 1, 0), Position = UDim2.fromOffset(155, 0), BackgroundTransparency = 1, Parent = win })
+
+-- Topbar de Título Ativo
+local pageTitle = make("TextLabel", { Size = UDim2.new(1, -30, 0, 34), Position = UDim2.fromOffset(16, 12), BackgroundTransparency = 1, Text = "Main", TextColor3 = Color3.fromRGB(235, 235, 240), TextSize = 13, Font = Enum.Font.GothamBold, TextXAlignment = Enum.TextXAlignment.Left, Parent = contentArea })
+
+local dragIcon = make("ImageLabel", { Size = UDim2.fromOffset(13, 13), Position = UDim2.new(1, -26, 0, 15), BackgroundTransparency = 1, Image = "rbxassetid://10747373176", ImageColor3 = Color3.fromRGB(140, 145, 155), Parent = contentArea })
+local dragBtn = make("TextButton", { Size = UDim2.fromOffset(20, 20), Position = UDim2.new(1, -30, 0, 12), BackgroundTransparency = 1, Text = "", Parent = contentArea })
+dragBtn.MouseButton1Click:Connect(function() win.Visible = false; reopen.Visible = true end)
+
+local pages, btns = {}, {}
+
+local function addTab(name, iconId)
+    local pg = make("ScrollingFrame", { Size = UDim2.new(1, -24, 1, -54), Position = UDim2.fromOffset(16, 46), BackgroundTransparency = 1, ScrollBarThickness = 2, ScrollBarImageColor3 = Color3.fromRGB(50, 50, 55), CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y, Visible = #pages == 0, Parent = contentArea })
+    make("UIListLayout", { Padding = UDim.new(0, 8), Parent = pg })
+
+    local b = make("TextButton", { Size = UDim2.new(1, 0, 0, 30), BackgroundColor3 = #btns == 0 and Color3.fromRGB(26, 26, 30) or Color3.fromRGB(18, 18, 20), Text = "", Parent = tabContainer }, 6)
+    local icon = make("ImageLabel", { Size = UDim2.fromOffset(14, 14), Position = UDim2.fromOffset(10, 8), BackgroundTransparency = 1, Image = iconId, ImageColor3 = #btns == 0 and Color3.fromRGB(240, 240, 245) or Color3.fromRGB(120, 125, 135), Parent = b })
+    local txt = make("TextLabel", { Size = UDim2.new(1, -34, 1, 0), Position = UDim2.fromOffset(30, 0), BackgroundTransparency = 1, Text = name, TextColor3 = #btns == 0 and Color3.fromRGB(240, 240, 245) or Color3.fromRGB(120, 125, 135), TextSize = 11, Font = Enum.Font.GothamSemibold, TextXAlignment = Enum.TextXAlignment.Left, Parent = b })
+
+    b.MouseButton1Click:Connect(function()
+        for i, p in ipairs(pages) do
+            local active = (p == pg)
+            p.Visible = active
+            btns[i].Button.BackgroundColor3 = active and Color3.fromRGB(26, 26, 30) or Color3.fromRGB(18, 18, 20)
+            btns[i].Icon.ImageColor3 = active and Color3.fromRGB(240, 240, 245) or Color3.fromRGB(120, 125, 135)
+            btns[i].Text.TextColor3 = active and Color3.fromRGB(240, 240, 245) or Color3.fromRGB(120, 125, 135)
+            if active then pageTitle.Text = name end
+        end
+    end)
+
+    table.insert(pages, pg)
+    table.insert(btns, { Button = b, Icon = icon, Text = txt })
+    return pg
+end
+
+local function addRow(parent, h)
+    local r = make("Frame", { Size = UDim2.new(1, 0, 0, h), BackgroundColor3 = Color3.fromRGB(21, 21, 24), BorderSizePixel = 0, Parent = parent }, 7)
+    stroke(r, Color3.fromRGB(28, 28, 32), 1)
+    return r
+end
+
+local function addToggle(p, title, init, cb)
+    local r, st = addRow(p, 42), init
+    make("TextLabel", { Size = UDim2.new(1, -70, 1, 0), Position = UDim2.fromOffset(12, 0), BackgroundTransparency = 1, Text = title, TextColor3 = Color3.fromRGB(210, 215, 225), TextSize = 11, Font = Enum.Font.GothamMedium, TextXAlignment = Enum.TextXAlignment.Left, Parent = r })
+
+    local bg = make("TextButton", { Size = UDim2.fromOffset(34, 18), Position = UDim2.new(1, -46, 0.5, -9), Text = "", Parent = r }, 9)
+    local knob = make("Frame", { Size = UDim2.fromOffset(14, 14), Position = UDim2.fromOffset(2, 2), BackgroundColor3 = Color3.fromRGB(255, 255, 255), BorderSizePixel = 0, Parent = bg }, 7)
+
+    local function draw()
+        bg.BackgroundColor3 = st and Color3.fromRGB(60, 60, 65) or Color3.fromRGB(30, 30, 34)
+        knob.Position = st and UDim2.fromOffset(18, 2) or UDim2.fromOffset(2, 2)
+    end
+    draw()
+
+    bg.MouseButton1Click:Connect(function()
+        st = not st
+        draw()
+        cb(st)
+    end)
+end
+
+local function addButton(p, title, btnText, cb)
+    local r = addRow(p, 42)
+    make("TextLabel", { Size = UDim2.new(1, -120, 1, 0), Position = UDim2.fromOffset(12, 0), BackgroundTransparency = 1, Text = title, TextColor3 = Color3.fromRGB(210, 215, 225), TextSize = 11, Font = Enum.Font.GothamMedium, TextXAlignment = Enum.TextXAlignment.Left, Parent = r })
+
+    local b = make("TextButton", { Size = UDim2.fromOffset(102, 24), Position = UDim2.new(1, -114, 0.5, -12), BackgroundColor3 = Color3.fromRGB(26, 26, 30), Text = btnText, TextColor3 = Color3.fromRGB(235, 235, 240), TextSize = 10, Font = Enum.Font.GothamBold, Parent = r }, 6)
+    stroke(b, Color3.fromRGB(42, 42, 48), 1)
+
+    b.MouseButton1Click:Connect(function() cb(b) end)
+end
+
+local function addSlider(p, title, mn, mx, def, cb)
+    local r, val = addRow(p, 50), math.clamp(def, mn, mx)
+    local lbl = make("TextLabel", { Size = UDim2.new(1, -24, 0, 18), Position = UDim2.fromOffset(12, 6), BackgroundTransparency = 1, Text = title .. ": " .. val, TextColor3 = Color3.fromRGB(210, 215, 225), TextSize = 10, Font = Enum.Font.GothamMedium, TextXAlignment = Enum.TextXAlignment.Left, Parent = r })
+
+    local tr = make("Frame", { Size = UDim2.new(1, -24, 0, 5), Position = UDim2.fromOffset(12, 33), BackgroundColor3 = Color3.fromRGB(32, 32, 36), BorderSizePixel = 0, Parent = r }, 3)
+    local fl = make("Frame", { Size = UDim2.new((val - mn) / math.max(1, mx - mn), 0, 1, 0), BackgroundColor3 = Color3.fromRGB(110, 115, 130), BorderSizePixel = 0, Parent = tr }, 3)
+
+    local drag
+    local function setX(x)
+        local rel = math.clamp((x - tr.AbsolutePosition.X) / math.max(1, tr.AbsoluteSize.X), 0, 1)
+        val = math.floor(mn + (mx - mn) * rel + 0.5)
+        fl.Size = UDim2.new(rel, 0, 1, 0)
+        lbl.Text = title .. ": " .. val
+        cb(val)
+    end
+
+    tr.InputBegan:Connect(function(i) if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then drag = true; setX(i.Position.X) end end)
+    UIS.InputChanged:Connect(function(i) if drag and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then setX(i.Position.X) end end)
+    UIS.InputEnded:Connect(function(i) if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then drag = false end end)
+end
+
+-- Abas estilizadas como Vertex
+local mTab = addTab("Main", "rbxassetid://10723415903")
+local eTab = addTab("ESP", "rbxassetid://10734898142")
+local cTab = addTab("Target", "rbxassetid://10734950309")
+local uTab = addTab("Misc", "rbxassetid://10723415201")
+
+-- Aba Main
+addToggle(mTab, "Auto Farm Moedas (Nearest Fly)", Cfg.CoinsOn, function(v)
+    Cfg.CoinsOn = v
+    if not v then setCoinFlightState(false) end
+end)
+
+addToggle(mTab, "NoClip", Cfg.NoClip, function(v) Cfg.NoClip = v end)
+
+addButton(mTab, "Teleport To Lobby", "Teleportar", function()
+    local lobby = WS:FindFirstChild("Lobby", true)
+    local spawnPart = lobby and lobby:FindFirstChildWhichIsA("BasePart", true)
+    local myRoot = root(LP)
+    if myRoot and spawnPart then
+        myRoot.CFrame = spawnPart.CFrame + Vector3.new(0, 4, 0)
+    end
+end)
+
+-- Aba ESP
+addToggle(eTab, "ESP Jogadores", Cfg.EspRoles, function(v) Cfg.EspRoles = v end)
+addToggle(eTab, "ESP Gun Dropada", Cfg.EspGun, function(v) Cfg.EspGun = v end)
+
+-- Aba Target
+addButton(cTab, "Atirar no Murder", "Atirar Murder", function(btn)
+    local _, msg = shootMurder()
+    local old = btn.Text; btn.Text = msg; task.delay(1.0, function() if btn.Parent then btn.Text = old end end)
+end)
+
+addButton(cTab, "TP ate o Murderer", "TP Murder", function()
+    local mr, mrp = root(findMurder()), root(LP)
+    if mr and mrp then mrp.CFrame = mr.CFrame * CFrame.new(0, 0, 4) end
+end)
+
+addButton(cTab, "Pegar GunDrop e Voltar", "Pegar Gun", function()
+    local g = WS:FindFirstChild(Cfg.GunDrop, true)
+    local gp = g and (g:IsA("BasePart") and g or g:FindFirstChildWhichIsA("BasePart", true))
+    local mrp = root(LP)
+    if gp and mrp then
+        local old = mrp.CFrame
+        mrp.CFrame = gp.CFrame + Vector3.new(0, 2, 0)
+        task.wait(0.2)
+        if mrp.Parent then mrp.CFrame = old end
+    end
+end)
+
+-- Aba Misc (Movimento)
+addToggle(uTab, "Velocidade Customizada", Cfg.SpeedOn, function(v)
+    Cfg.SpeedOn = v
+    local h = hum(LP)
+    if h and not v then h.WalkSpeed = 16 end
+end)
+addSlider(uTab, "WalkSpeed", 16, 60, Cfg.Speed, function(v) Cfg.Speed = v end)
+
+addToggle(uTab, "Pulo Customizado", Cfg.JumpOn, function(v)
+    Cfg.JumpOn = v
+    local h = hum(LP)
+    if h and not v then h.JumpPower = 50 end
+end)
+addSlider(uTab, "JumpPower", 50, 120, Cfg.Jump, function(v) Cfg.Jump = v end)
+
+-- Loops e Serviços
+local function clearEsp(p)
+    local c = charOf(p); if not c then return end
+    local hl = c:FindFirstChild("MM_H"); if hl then hl:Destroy() end
+end
+
+RunService.Stepped:Connect(function()
+    if (Cfg.NoClip or Cfg.CoinsOn) and LP.Character then
+        for _, part in ipairs(LP.Character:GetDescendants()) do if part:IsA("BasePart") then part.CanCollide = false end end
+    end
+end)
+
+RunService.RenderStepped:Connect(function()
+    local h = hum(LP)
+    if h then
+        if Cfg.SpeedOn then h.WalkSpeed = Cfg.Speed end
+        if Cfg.JumpOn then h.UseJumpPower = true; h.JumpPower = Cfg.Jump end
+    end
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= LP then
+            local c = charOf(p)
+            if Cfg.EspRoles and c and c:FindFirstChild("Head") then
+                local _, col = roleOf(p)
+                local hl = c:FindFirstChild("MM_H") or make("Highlight", { Name = "MM_H", DepthMode = Enum.HighlightDepthMode.AlwaysOnTop, FillTransparency = 0.55, OutlineColor = Color3.new(1, 1, 1), Parent = c })
+                hl.FillColor = col
+            else
+                clearEsp(p)
+            end
+        end
+    end
+    local g = WS:FindFirstChild(Cfg.GunDrop, true)
+    local gp = g and (g:IsA("BasePart") and g or g:FindFirstChildWhichIsA("BasePart", true))
+    if gp then
+        local gh = gp:FindFirstChild("MM_GH")
+        if Cfg.EspGun then
+            if not gh then gh = make("Highlight", { Name = "MM_GH", Adornee = gp.Parent:IsA("Model") and gp.Parent or gp, DepthMode = Enum.HighlightDepthMode.AlwaysOnTop, FillColor = Color3.fromRGB(255, 214, 10), OutlineColor = Color3.new(1, 1, 1), FillTransparency = 0.45, Parent = gp }) end
+        elseif gh then
+            gh:Destroy()
+        end
+    end
+end)
+
+task.spawn(function()
+    while true do
+        if Cfg.CoinsOn then
+            local folder, mrp = findCoinsFolder(), root(LP)
+            if folder and mrp then
+                setCoinFlightState(true)
+                local nearest = findNearestCoinPart(folder, mrp.Position)
+                if nearest then
+                    flyToCoin(folder, nearest)
+                end
+            else
+                setCoinFlightState(false)
+            end
+        else
+            setCoinFlightState(false)
+        end
+        task.wait(0.12)
+    end
+end)
